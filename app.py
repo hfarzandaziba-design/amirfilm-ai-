@@ -1,11 +1,9 @@
 
-   
 import os
 import json
 import base64
 import urllib.request
 import urllib.error
-
 from flask import Flask, request, jsonify, render_template_string
 
 app = Flask(__name__)
@@ -75,14 +73,11 @@ footer {
 <main>
 <h2>به استودیو هوش مصنوعی خوش آمدید</h2>
 <p>توضیحات تصویر یا ویدئوی موردنظرت را بنویس.</p>
-
-<textarea id="prompt" placeholder="اینجا بنویس..."></textarea>
-
+<textarea id="prompt" placeholder="اینجا فارسی بنویس..."></textarea>
 <div>
 <button onclick="generate('image')">🎨 ساخت تصویر</button>
 <button onclick="generate('video')">🎥 ساخت ویدئو</button>
 </div>
-
 <div id="result">آماده دریافت درخواست شما هستیم.</div>
 </main>
 <footer>AmirFilm AI © 2026</footer>
@@ -102,7 +97,7 @@ async function generate(type) {
         return;
     }
 
-    result.innerText = 'در حال ساخت تصویر هستیم... لطفاً صبر کنید.';
+    result.innerText = 'در حال ترجمه فارسی و ساخت تصویر... لطفاً صبر کنید.';
 
     try {
         const response = await fetch('/generate', {
@@ -120,10 +115,9 @@ async function generate(type) {
 
         if (data.image) {
             result.innerText = 'تصویر شما آماده شد!';
-
             const img = document.createElement('img');
             img.src = 'data:image/png;base64,' + data.image;
-            img.alt = 'تصویر ساخته شده توسط AmirFilm AI';
+            img.alt = 'تصویر ساخته شده';
             result.appendChild(img);
         } else {
             result.innerText = data.message || 'پاسخی دریافت نشد.';
@@ -137,6 +131,75 @@ async function generate(type) {
 </body>
 </html>
 """
+
+
+def cloudflare_request(model, payload, account_id, api_token):
+    url = (
+        f"https://api.cloudflare.com/client/v4/accounts/"
+        f"{account_id}/ai/run/{model}"
+    )
+
+    body = json.dumps(payload).encode("utf-8")
+
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_token}",
+            "Content-Type": "application/json"
+        },
+        method="POST"
+    )
+
+    with urllib.request.urlopen(req, timeout=180) as response:
+        return response.read(), response.headers.get("Content-Type", "")
+
+
+def translate_prompt(prompt, account_id, api_token):
+    model = "@cf/qwen/qwen3.8-27b"
+
+    payload = {
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Translate the user's Persian image description "
+                    "into clear, detailed English for an image generator. "
+                    "Preserve every object, color, action, location and "
+                    "style. Do not add new objects or explanations. "
+                    "Return only the English translation."
+                )
+            },
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ],
+        "temperature": 0.2,
+        "max_tokens": 400
+    }
+
+    content, content_type = cloudflare_request(
+        model, payload, account_id, api_token
+    )
+
+    result = json.loads(content.decode("utf-8"))
+    output = result.get("result", {})
+
+    translated = output.get("response")
+
+    if not translated and output.get("choices"):
+        translated = (
+            output["choices"][0]
+            .get("message", {})
+            .get("content")
+        )
+
+    if not translated:
+        raise Exception("متن ترجمه‌شده دریافت نشد.")
+
+    return translated.strip()
+
 
 @app.route("/")
 def home():
@@ -154,7 +217,9 @@ def generate():
         return jsonify({"message": "توضیحات خالی است."}), 400
 
     if kind != "image":
-        return jsonify({"message": "فعلاً فقط ساخت تصویر فعال است."}), 400
+        return jsonify({
+            "message": "فعلاً فقط ساخت تصویر فعال است."
+        }), 400
 
     account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
     api_token = os.environ.get("CLOUDFLARE_API_TOKEN")
@@ -164,31 +229,23 @@ def generate():
             "message": "تنظیمات اتصال به هوش مصنوعی کامل نیست."
         }), 500
 
-    model = "@cf/black-forest-labs/flux-1-schnell"
-
-    url = (
-        f"https://api.cloudflare.com/client/v4/accounts/"
-        f"{account_id}/ai/run/{model}"
-    )
-
-    payload = json.dumps({
-        "prompt": prompt
-    }).encode("utf-8")
-
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {api_token}",
-            "Content-Type": "application/json"
-        },
-        method="POST"
-    )
-
     try:
-        with urllib.request.urlopen(req, timeout=180) as response:
-            content = response.read()
-            content_type = response.headers.get("Content-Type", "")
+        # ترجمه توضیحات فارسی به انگلیسی
+        english_prompt = translate_prompt(
+            prompt, account_id, api_token
+        )
+
+        app.logger.info("Prompt translation completed.")
+
+        # ساخت تصویر با متن انگلیسی
+        model = "@cf/black-forest-labs/flux-1-schnell"
+
+        content, content_type = cloudflare_request(
+            model,
+            {"prompt": english_prompt},
+            account_id,
+            api_token
+        )
 
         if "image/" in content_type:
             image_data = base64.b64encode(content).decode("utf-8")
@@ -199,7 +256,7 @@ def generate():
 
         if not image_data:
             return jsonify({
-                "message": "تصویر دریافت نشد. لطفاً دوباره تلاش کنید."
+                "message": "تصویر دریافت نشد. دوباره تلاش کنید."
             }), 502
 
         if image_data.startswith("data:"):
@@ -215,23 +272,22 @@ def generate():
                 "message", "خطا در سرویس Cloudflare"
             )
         except Exception:
-            message = "خطا در ارتباط با سرویس ساخت تصویر."
+            message = "خطا در ارتباط با سرویس هوش مصنوعی."
 
         app.logger.error("Cloudflare API error: %s", message)
 
         return jsonify({
-            "message": "ساخت تصویر ناموفق بود: " + message
+            "message": "خطا در ترجمه یا ساخت تصویر: " + message
         }), 502
 
     except Exception:
         app.logger.exception("Image generation failed")
 
         return jsonify({
-            "message": "خطای سرور هنگام ساخت تصویر رخ داد."
+            "message": "خطایی هنگام ترجمه یا ساخت تصویر رخ داد."
         }), 500
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
- 
