@@ -135,7 +135,7 @@ async function generateImage() {
         }
 
         if (data.image) {
-            result.innerText = 'تصویر شما آماده شد!';
+            result.innerText = 'تصویر شما آماده شد!\nترجمه انگلیسی: ' + (data.translated_prompt || 'نمایش داده نشد');
             const img = document.createElement('img');
             img.src = 'data:image/png;base64,' + data.image;
             img.alt = 'تصویر ساخته شده توسط AmirFilm AI';
@@ -188,11 +188,14 @@ def translate_prompt(prompt, account_id, api_token):
         {
             "role": "system",
             "content": (
-                "Translate the user's image description into clear, detailed "
-                "English for an AI image generator. Preserve every object, "
-                "person, action, setting, and visual detail. Do not add new "
-                "objects or change the meaning. Return only the English "
-                "translation, with no explanation."
+                "You are a literal Persian-to-English translator for image prompts. "
+                "Translate the user's text faithfully into English. Do not summarize, "
+                "rewrite creatively, infer, embellish, or replace any noun. Preserve "
+                "the exact identity and species of every animal, person, and object. "
+                "For example, 'گربه' means 'cat' and must never become 'tiger'; "
+                "'سگ' means 'dog'. Preserve colors, counts, actions, locations, and "
+                "relationships exactly. Do not add details that are not in the source. "
+                "Return only the English translation."
             )
         },
         {"role": "user", "content": prompt}
@@ -272,7 +275,7 @@ def generate():
 
         if "image/" in content_type:
             image_data = base64.b64encode(content).decode("utf-8")
-            return jsonify({"image": image_data})
+            return jsonify({"image": image_data, "translated_prompt": english_prompt})
 
         result = json.loads(content.decode("utf-8"))
         image_data = result.get("result", {}).get("image")
@@ -285,7 +288,7 @@ def generate():
         if image_data.startswith("data:"):
             image_data = image_data.split(",", 1)[1]
 
-        return jsonify({"image": image_data})
+        return jsonify({"image": image_data, "translated_prompt": english_prompt})
 
     except urllib.error.HTTPError as error:
         try:
