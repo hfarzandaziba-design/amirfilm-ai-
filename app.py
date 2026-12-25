@@ -56,14 +56,16 @@ button {
     margin: 8px;
     border-radius: 10px;
     font-size: 17px;
+    cursor: pointer;
 }
-button:disabled { opacity: .6; }
+button:disabled { opacity: .6; cursor: wait; }
 #result {
     background: #202b49;
     padding: 18px;
     border-radius: 12px;
     margin-top: 20px;
     overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }
 #result img {
     display: block;
@@ -93,8 +95,8 @@ footer { color: #aaa; padding: 25px; }
     </select>
 
     <div>
-        <button id="imageButton" onclick="generateImage()">🎨 ساخت تصویر</button>
-        <button onclick="showVideoMessage()">🎥 ساخت ویدئو</button>
+        <button id="imageButton" type="button">🎨 ساخت تصویر</button>
+        <button id="videoButton" type="button">🎥 ساخت ویدئو</button>
     </div>
 
     <div id="result">آماده دریافت درخواست شما هستیم.</div>
@@ -102,6 +104,14 @@ footer { color: #aaa; padding: 25px; }
 <footer>AmirFilm AI © 2026</footer>
 
 <script>
+document.addEventListener('DOMContentLoaded', function () {
+    const imageButton = document.getElementById('imageButton');
+    const videoButton = document.getElementById('videoButton');
+
+    imageButton.addEventListener('click', generateImage);
+    videoButton.addEventListener('click', showVideoMessage);
+});
+
 async function generateImage() {
     const prompt = document.getElementById('prompt').value.trim();
     const style = document.getElementById('style').value;
@@ -109,12 +119,12 @@ async function generateImage() {
     const button = document.getElementById('imageButton');
 
     if (!prompt) {
-        result.innerText = 'لطفاً توضیحات تصویر را بنویسید.';
+        result.textContent = 'لطفاً توضیحات تصویر را بنویسید.';
         return;
     }
 
     button.disabled = true;
-    result.innerText = 'در حال ترجمه و ساخت تصویر هستیم... لطفاً صبر کنید.';
+    result.textContent = 'در حال ترجمه و ساخت تصویر هستیم... لطفاً صبر کنید.';
 
     try {
         const response = await fetch('/generate', {
@@ -127,31 +137,47 @@ async function generateImage() {
             })
         });
 
-        const data = await response.json();
+        const responseText = await response.text();
+        let data;
+
+        try {
+            data = JSON.parse(responseText);
+        } catch (parseError) {
+            throw new Error('پاسخ سرور قابل خواندن نیست. صفحه را تازه‌سازی کنید.');
+        }
 
         if (!response.ok) {
-            result.innerText = data.message || 'ساخت تصویر ناموفق بود.';
+            result.textContent = data.message || 'ساخت تصویر ناموفق بود.';
             return;
         }
 
-        if (data.image) {
-            result.innerText = 'تصویر شما آماده شد!\nترجمه انگلیسی: ' + (data.translated_prompt || 'نمایش داده نشد');
-            const img = document.createElement('img');
-            img.src = 'data:image/png;base64,' + data.image;
-            img.alt = 'تصویر ساخته شده توسط AmirFilm AI';
-            result.appendChild(img);
-        } else {
-            result.innerText = data.message || 'پاسخی دریافت نشد.';
+        if (!data.image) {
+            result.textContent = data.message || 'تصویری از سرور دریافت نشد.';
+            return;
         }
+
+        result.textContent = 'تصویر شما آماده شد!';
+
+        if (data.translated_prompt) {
+            const translation = document.createElement('p');
+            translation.textContent = 'ترجمه انگلیسی: ' + data.translated_prompt;
+            result.appendChild(translation);
+        }
+
+        const img = document.createElement('img');
+        img.src = 'data:image/png;base64,' + data.image;
+        img.alt = 'تصویر ساخته شده توسط AmirFilm AI';
+        result.appendChild(img);
+
     } catch (error) {
-        result.innerText = 'خطا در ارتباط با سرور. دوباره تلاش کنید.';
+        result.textContent = error.message || 'خطا در ارتباط با سرور. دوباره تلاش کنید.';
     } finally {
         button.disabled = false;
     }
 }
 
 function showVideoMessage() {
-    document.getElementById('result').innerText =
+    document.getElementById('result').textContent =
         'قابلیت ساخت ویدئو هنوز فعال نشده است.';
 }
 </script>
@@ -201,7 +227,7 @@ def translate_prompt(prompt, account_id, api_token):
         {"role": "user", "content": prompt}
     ]
 
-    content, content_type = cloudflare_request(
+    content, _ = cloudflare_request(
         model,
         {"messages": messages, "max_tokens": 400, "temperature": 0.2},
         account_id,
@@ -259,9 +285,7 @@ def generate():
         }), 500
 
     try:
-        english_prompt = translate_prompt(
-            prompt, account_id, api_token
-        )
+        english_prompt = translate_prompt(prompt, account_id, api_token)
         final_prompt = english_prompt + ", " + style_prompt
 
         image_model = "@cf/black-forest-labs/flux-1-schnell"
@@ -275,7 +299,10 @@ def generate():
 
         if "image/" in content_type:
             image_data = base64.b64encode(content).decode("utf-8")
-            return jsonify({"image": image_data, "translated_prompt": english_prompt})
+            return jsonify({
+                "image": image_data,
+                "translated_prompt": english_prompt
+            })
 
         result = json.loads(content.decode("utf-8"))
         image_data = result.get("result", {}).get("image")
@@ -288,7 +315,10 @@ def generate():
         if image_data.startswith("data:"):
             image_data = image_data.split(",", 1)[1]
 
-        return jsonify({"image": image_data, "translated_prompt": english_prompt})
+        return jsonify({
+            "image": image_data,
+            "translated_prompt": english_prompt
+        })
 
     except urllib.error.HTTPError as error:
         try:
