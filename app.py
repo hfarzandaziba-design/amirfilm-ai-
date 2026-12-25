@@ -1,4 +1,3 @@
-
 import os
 import json
 import base64
@@ -16,6 +15,7 @@ HTML = """
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AmirFilm AI</title>
 <style>
+* { box-sizing: border-box; }
 body {
     margin: 0;
     background: #101426;
@@ -24,86 +24,107 @@ body {
     text-align: center;
 }
 header {
-    padding: 28px;
+    padding: 25px 12px;
     background: #202b49;
     font-size: 25px;
     font-weight: bold;
 }
 main {
-    max-width: 600px;
-    margin: 35px auto;
-    padding: 20px;
+    max-width: 650px;
+    margin: 25px auto;
+    padding: 18px;
+}
+textarea, select {
+    width: 100%;
+    padding: 13px;
+    border: 0;
+    border-radius: 10px;
+    font-family: Tahoma, sans-serif;
+    font-size: 16px;
+    margin: 8px 0 16px;
 }
 textarea {
-    width: 90%;
-    height: 110px;
-    padding: 12px;
-    border-radius: 12px;
-    font-size: 16px;
+    min-height: 120px;
     direction: rtl;
 }
+select { background: white; }
 button {
     background: #6558ee;
     color: white;
     border: 0;
-    padding: 14px 25px;
-    margin: 12px;
+    padding: 14px 22px;
+    margin: 8px;
     border-radius: 10px;
     font-size: 17px;
 }
+button:disabled { opacity: .6; }
 #result {
     background: #202b49;
     padding: 18px;
     border-radius: 12px;
     margin-top: 20px;
+    overflow-wrap: anywhere;
 }
 #result img {
+    display: block;
     max-width: 100%;
+    height: auto;
     border-radius: 12px;
-    margin-top: 15px;
+    margin: 15px auto 0;
 }
-footer {
-    color: #aaa;
-    padding: 25px;
-}
+footer { color: #aaa; padding: 25px; }
 </style>
 </head>
 <body>
 <header>🎬 AmirFilm AI</header>
 <main>
-<h2>به استودیو هوش مصنوعی خوش آمدید</h2>
-<p>توضیحات تصویر یا ویدئوی موردنظرت را بنویس.</p>
-<textarea id="prompt" placeholder="اینجا فارسی بنویس..."></textarea>
-<div>
-<button onclick="generate('image')">🎨 ساخت تصویر</button>
-<button onclick="generate('video')">🎥 ساخت ویدئو</button>
-</div>
-<div id="result">آماده دریافت درخواست شما هستیم.</div>
+    <h2>به استودیو هوش مصنوعی خوش آمدید</h2>
+    <p>توضیحات تصویر موردنظرت را به فارسی بنویس.</p>
+
+    <textarea id="prompt" placeholder="مثلاً: یک خانه زیبا کنار دریا هنگام غروب"></textarea>
+
+    <p>سبک تصویر را انتخاب کن:</p>
+    <select id="style">
+        <option value="photorealistic">عکس واقعی</option>
+        <option value="cartoon">کارتونی</option>
+        <option value="anime">انیمه</option>
+        <option value="3D render">سه‌بعدی</option>
+        <option value="digital painting">نقاشی دیجیتال</option>
+    </select>
+
+    <div>
+        <button id="imageButton" onclick="generateImage()">🎨 ساخت تصویر</button>
+        <button onclick="showVideoMessage()">🎥 ساخت ویدئو</button>
+    </div>
+
+    <div id="result">آماده دریافت درخواست شما هستیم.</div>
 </main>
 <footer>AmirFilm AI © 2026</footer>
 
 <script>
-async function generate(type) {
+async function generateImage() {
     const prompt = document.getElementById('prompt').value.trim();
+    const style = document.getElementById('style').value;
     const result = document.getElementById('result');
+    const button = document.getElementById('imageButton');
 
     if (!prompt) {
-        result.innerText = 'لطفاً توضیحات را بنویسید.';
+        result.innerText = 'لطفاً توضیحات تصویر را بنویسید.';
         return;
     }
 
-    if (type === 'video') {
-        result.innerText = 'ساخت ویدئو هنوز فعال نشده است.';
-        return;
-    }
-
-    result.innerText = 'در حال ترجمه فارسی و ساخت تصویر... لطفاً صبر کنید.';
+    button.disabled = true;
+    result.innerText = 'در حال ترجمه و ساخت تصویر هستیم... لطفاً صبر کنید.';
 
     try {
         const response = await fetch('/generate', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({type: type, prompt: prompt})
+            body: JSON.stringify({
+                type: 'image',
+                prompt: prompt,
+                style: style
+            })
         });
 
         const data = await response.json();
@@ -117,15 +138,21 @@ async function generate(type) {
             result.innerText = 'تصویر شما آماده شد!';
             const img = document.createElement('img');
             img.src = 'data:image/png;base64,' + data.image;
-            img.alt = 'تصویر ساخته شده';
+            img.alt = 'تصویر ساخته شده توسط AmirFilm AI';
             result.appendChild(img);
         } else {
             result.innerText = data.message || 'پاسخی دریافت نشد.';
         }
-
     } catch (error) {
         result.innerText = 'خطا در ارتباط با سرور. دوباره تلاش کنید.';
+    } finally {
+        button.disabled = false;
     }
+}
+
+function showVideoMessage() {
+    document.getElementById('result').innerText =
+        'قابلیت ساخت ویدئو هنوز فعال نشده است.';
 }
 </script>
 </body>
@@ -133,14 +160,13 @@ async function generate(type) {
 """
 
 
-def cloudflare_request(model, payload, account_id, api_token):
+def cloudflare_request(model, payload, account_id, api_token, timeout=180):
     url = (
-        f"https://api.cloudflare.com/client/v4/accounts/"
+        "https://api.cloudflare.com/client/v4/accounts/"
         f"{account_id}/ai/run/{model}"
     )
 
     body = json.dumps(payload).encode("utf-8")
-
     req = urllib.request.Request(
         url,
         data=body,
@@ -151,52 +177,40 @@ def cloudflare_request(model, payload, account_id, api_token):
         method="POST"
     )
 
-    with urllib.request.urlopen(req, timeout=180) as response:
+    with urllib.request.urlopen(req, timeout=timeout) as response:
         return response.read(), response.headers.get("Content-Type", "")
 
 
 def translate_prompt(prompt, account_id, api_token):
-    model = "@cf/qwen/qwen3.8-27b"
+    model = "@cf/meta/llama-3.1-8b-instruct"
 
-    payload = {
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Translate the user's Persian image description "
-                    "into clear, detailed English for an image generator. "
-                    "Preserve every object, color, action, location and "
-                    "style. Do not add new objects or explanations. "
-                    "Return only the English translation."
-                )
-            },
-            {
-                "role": "user",
-                "content": prompt
-            }
-        ],
-        "temperature": 0.2,
-        "max_tokens": 400
-    }
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "Translate the user's image description into clear, detailed "
+                "English for an AI image generator. Preserve every object, "
+                "person, action, setting, and visual detail. Do not add new "
+                "objects or change the meaning. Return only the English "
+                "translation, with no explanation."
+            )
+        },
+        {"role": "user", "content": prompt}
+    ]
 
     content, content_type = cloudflare_request(
-        model, payload, account_id, api_token
+        model,
+        {"messages": messages, "max_tokens": 400, "temperature": 0.2},
+        account_id,
+        api_token,
+        timeout=90
     )
 
     result = json.loads(content.decode("utf-8"))
-    output = result.get("result", {})
+    translated = result.get("result", {}).get("response", "")
 
-    translated = output.get("response")
-
-    if not translated and output.get("choices"):
-        translated = (
-            output["choices"][0]
-            .get("message", {})
-            .get("content")
-        )
-
-    if not translated:
-        raise Exception("متن ترجمه‌شده دریافت نشد.")
+    if not translated or not translated.strip():
+        raise ValueError("ترجمه توضیحات انجام نشد.")
 
     return translated.strip()
 
@@ -208,10 +222,11 @@ def home():
 
 @app.route("/generate", methods=["POST"])
 def generate():
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
 
-    prompt = data.get("prompt", "").strip()
+    prompt = str(data.get("prompt", "")).strip()
     kind = data.get("type", "")
+    style = data.get("style", "photorealistic")
 
     if not prompt:
         return jsonify({"message": "توضیحات خالی است."}), 400
@@ -220,6 +235,17 @@ def generate():
         return jsonify({
             "message": "فعلاً فقط ساخت تصویر فعال است."
         }), 400
+
+    style_prompts = {
+        "photorealistic": "photorealistic, realistic professional photography",
+        "cartoon": "colorful cartoon illustration",
+        "anime": "Japanese anime art style",
+        "3D render": "high quality 3D rendered image",
+        "digital painting": "detailed digital painting"
+    }
+    style_prompt = style_prompts.get(
+        style, style_prompts["photorealistic"]
+    )
 
     account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
     api_token = os.environ.get("CLOUDFLARE_API_TOKEN")
@@ -230,21 +256,18 @@ def generate():
         }), 500
 
     try:
-        # ترجمه توضیحات فارسی به انگلیسی
         english_prompt = translate_prompt(
             prompt, account_id, api_token
         )
+        final_prompt = english_prompt + ", " + style_prompt
 
-        app.logger.info("Prompt translation completed.")
-
-        # ساخت تصویر با متن انگلیسی
-        model = "@cf/black-forest-labs/flux-1-schnell"
-
+        image_model = "@cf/black-forest-labs/flux-1-schnell"
         content, content_type = cloudflare_request(
-            model,
-            {"prompt": english_prompt},
+            image_model,
+            {"prompt": final_prompt},
             account_id,
-            api_token
+            api_token,
+            timeout=180
         )
 
         if "image/" in content_type:
@@ -275,14 +298,12 @@ def generate():
             message = "خطا در ارتباط با سرویس هوش مصنوعی."
 
         app.logger.error("Cloudflare API error: %s", message)
-
         return jsonify({
             "message": "خطا در ترجمه یا ساخت تصویر: " + message
         }), 502
 
     except Exception:
         app.logger.exception("Image generation failed")
-
         return jsonify({
             "message": "خطایی هنگام ترجمه یا ساخت تصویر رخ داد."
         }), 500
