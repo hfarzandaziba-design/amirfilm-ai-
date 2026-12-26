@@ -2,9 +2,9 @@
 import os
 import json
 import base64
+import uuid
 import urllib.request
 import urllib.error
-
 from flask import Flask, request, jsonify, render_template_string
 
 app = Flask(__name__)
@@ -20,195 +20,351 @@ HTML = """
 <style>
 *{box-sizing:border-box}
 body{
- margin:0;background:#101322;color:white;
- font-family:Tahoma,Arial,sans-serif;
- padding:18px;
+ margin:0;background:#101426;color:white;
+ font-family:Tahoma,sans-serif;text-align:center
 }
-.container{max-width:650px;margin:auto}
-header{text-align:center;padding:20px 5px}
-h1{color:#a78bfa;font-size:30px;margin:5px}
-.subtitle{color:#b9bdd0;font-size:14px}
-.card{
- background:#1b2034;border:1px solid #343b57;
- border-radius:18px;padding:18px;margin:15px 0;
+header{
+ padding:22px;background:#202b49;
+ font-size:25px;font-weight:bold
 }
-label{display:block;margin:12px 0 8px}
-textarea,input[type=text]{
- width:100%;padding:14px;border-radius:12px;
- border:1px solid #414969;background:#111729;
- color:white;font-size:15px;
+main{max-width:650px;margin:20px auto;padding:18px}
+textarea,select{
+ width:100%;padding:14px;border:0;border-radius:10px;
+ font-family:Tahoma;font-size:16px;margin:8px 0 16px
 }
-textarea{height:110px;resize:vertical}
-input[type=file]{width:100%;padding:12px;background:#111729;
- border-radius:12px;color:white}
+textarea{min-height:110px;direction:rtl}
 button{
- width:100%;padding:15px;border:0;border-radius:12px;
- background:#805ad5;color:white;font-size:17px;
- font-weight:bold;margin-top:15px;cursor:pointer
+ background:#6558ee;color:white;border:0;
+ padding:14px 22px;margin:8px;border-radius:10px;
+ font-size:17px;cursor:pointer
 }
 button:disabled{opacity:.5}
-#preview,#result{
- display:none;width:100%;border-radius:14px;
- margin-top:15px
+#preview,#output{
+ max-width:100%;height:auto;border-radius:12px;
+ margin:12px auto;display:block
 }
-#status{color:#f6d88b;text-align:center;margin-top:15px}
-.small{color:#aeb5cc;font-size:12px;line-height:2}
-footer{text-align:center;color:#8189a5;font-size:12px;padding:20px}
+#result{
+ background:#202b49;padding:16px;border-radius:12px;
+ margin-top:20px;overflow-wrap:anywhere
+}
+#photo{display:none}
+.upload{
+ display:block;background:#34466c;padding:15px;
+ border-radius:10px;margin:12px 0;cursor:pointer
+}
+footer{color:#aaa;padding:25px}
 </style>
 </head>
 <body>
-<div class="container">
-<header>
-<h1>AmirFilm AI</h1>
-<div class="subtitle">استودیوی هوش مصنوعی تصویر</div>
-</header>
+<header>🎬 AmirFilm AI</header>
+<main>
+<h2>به استودیو هوش مصنوعی خوش آمدید</h2>
 
-<div class="card">
-<h3>ساخت تصویر با هوش مصنوعی</h3>
-
-<label>توضیح تصویر موردنظر</label>
-<textarea id="prompt" placeholder="مثلاً: یک منظره طبیعی زیبا با نور سینمایی و کیفیت بالا"></textarea>
-
-<label>انتخاب عکس از گالری (اختیاری)</label>
+<p>۱. عکس خود را انتخاب کن:</p>
+<label class="upload" for="photo">📷 انتخاب عکس از گالری</label>
 <input id="photo" type="file" accept="image/*">
-<img id="preview">
 
-<button id="generate" onclick="generateImage()">ساخت تصویر</button>
-<div id="status"></div>
-<img id="result">
-<p class="small">
-توجه: عکس انتخابی فعلاً برای پیش‌نمایش است و به مدل تولید تصویر ارسال نمی‌شود.
-</p>
-</div>
+<img id="preview" style="display:none">
 
-<div class="card">
-<h3>تولید ویدئو</h3>
-<p class="small">
-بخش ویدئو در انتظار اتصال به سرویس تخصصی تولید ویدئو است.
-در این نسخه تولید ویدئوی واقعی هنوز فعال نیست.
-</p>
-</div>
+<p>۲. تغییر موردنظرت را توضیح بده:</p>
+<textarea id="prompt"
+placeholder="مثلاً: این شخص را در کنار دریا قرار بده و چهره‌اش را حفظ کن."></textarea>
 
+<p>۳. سبک تصویر:</p>
+<select id="style">
+<option value="photorealistic">عکس واقعی</option>
+<option value="cartoon">کارتونی</option>
+<option value="anime">انیمه</option>
+<option value="3D render">سه‌بعدی</option>
+<option value="digital painting">نقاشی دیجیتال</option>
+</select>
+
+<button id="imageButton" onclick="generateImage()">
+🎨 ساخت تصویر
+</button>
+
+<button onclick="showVideoMessage()">🎥 ساخت ویدئو</button>
+
+<div id="result">آماده دریافت عکس و توضیحات شما هستیم.</div>
+</main>
 <footer>AmirFilm AI © 2026</footer>
-</div>
 
 <script>
-const photo=document.getElementById("photo");
-const preview=document.getElementById("preview");
-photo.addEventListener("change",()=>{
- const file=photo.files[0];
- if(!file)return;
- preview.src=URL.createObjectURL(file);
- preview.style.display="block";
+const photo = document.getElementById("photo");
+const preview = document.getElementById("preview");
+const result = document.getElementById("result");
+
+photo.addEventListener("change", function(){
+ const file = photo.files[0];
+ if(!file) return;
+ preview.src = URL.createObjectURL(file);
+ preview.style.display = "block";
+ result.textContent = "عکس انتخاب شد. حالا توضیحات را بنویس.";
 });
 
 async function generateImage(){
- const prompt=document.getElementById("prompt").value.trim();
- const button=document.getElementById("generate");
- const status=document.getElementById("status");
- const result=document.getElementById("result");
+ const prompt = document.getElementById("prompt").value.trim();
+ const style = document.getElementById("style").value;
+ const file = photo.files[0];
+ const button = document.getElementById("imageButton");
 
+ if(!file){
+  result.textContent = "لطفاً اول یک عکس از گالری انتخاب کن.";
+  return;
+ }
  if(!prompt){
-  status.textContent="لطفاً توضیح تصویر را بنویس.";
+  result.textContent = "لطفاً توضیحات تغییر عکس را بنویس.";
   return;
  }
 
- button.disabled=true;
- status.textContent="در حال ساخت تصویر... لطفاً صبر کن.";
- result.style.display="none";
+ button.disabled = true;
+ result.textContent = "در حال ارسال عکس و ساخت تصویر... لطفاً صبر کن.";
 
  try{
-  const response=await fetch("/generate",{
+  // کوچک کردن عکس برای ارسال به مدل
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+
+  const blob = await new Promise(resolve =>
+   canvas.toBlob(resolve, "image/jpeg", 0.85)
+  );
+
+  const form = new FormData();
+  form.append("prompt", prompt);
+  form.append("style", style);
+  form.append("photo", blob, "input.jpg");
+
+  const response = await fetch("/generate", {
    method:"POST",
-   headers:{"Content-Type":"application/json"},
-   body:JSON.stringify({prompt})
+   body:form
   });
 
-  const data=await response.json();
+  const data = await response.json();
 
-  if(!response.ok)throw new Error(data.error||"ساخت تصویر ناموفق بود.");
+  if(!response.ok){
+   throw new Error(data.message || "ساخت تصویر ناموفق بود.");
+  }
 
-  result.src="data:image/png;base64,"+data.image;
-  result.style.display="block";
-  status.textContent="تصویر با موفقیت ساخته شد.";
+  if(!data.image){
+   throw new Error("تصویر از سرور دریافت نشد.");
+  }
+
+  result.textContent = "تصویر جدید آماده شد!";
+  const img = document.createElement("img");
+  img.id = "output";
+  img.src = "data:image/png;base64," + data.image;
+  result.appendChild(img);
+
  }catch(error){
-  status.textContent="خطا: "+error.message;
+  result.textContent = "خطا: " + error.message;
  }finally{
-  button.disabled=false;
+  button.disabled = false;
  }
+}
+
+function showVideoMessage(){
+ result.textContent = "قابلیت ساخت ویدئو هنوز فعال نشده است.";
 }
 </script>
 </body>
 </html>
 """
 
-@app.route("/")
-def home():
-    return render_template_string(HTML)
+def cloudflare_request(model, fields, account_id, token):
+    boundary = "----AmirFilm" + uuid.uuid4().hex
+    body = bytearray()
 
-@app.route("/generate", methods=["POST"])
-def generate():
-    account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
-    api_token = os.environ.get("CLOUDFLARE_API_TOKEN")
+    for name, value in fields:
+        body.extend(("--" + boundary + "\r\n").encode())
+        if isinstance(value, tuple):
+            filename, content, content_type = value
+            body.extend((
+                f'Content-Disposition: form-data; name="{name}"; '
+                f'filename="{filename}"\r\n'
+            ).encode())
+            body.extend(
+                f"Content-Type: {content_type}\r\n\r\n".encode()
+            )
+            body.extend(content)
+            body.extend(b"\r\n")
+        else:
+            body.extend(
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                .encode()
+            )
+            body.extend(str(value).encode("utf-8"))
+            body.extend(b"\r\n")
 
-    if not account_id or not api_token:
-        return jsonify({
-            "error": "کلیدهای Cloudflare در تنظیمات Render ثبت نشده‌اند."
-        }), 500
-
-    data = request.get_json(silent=True) or {}
-    prompt = str(data.get("prompt", "")).strip()
-
-    if not prompt:
-        return jsonify({"error": "توضیح تصویر خالی است."}), 400
+    body.extend(("--" + boundary + "--\r\n").encode())
 
     url = (
         "https://api.cloudflare.com/client/v4/accounts/"
-        + account_id
-        + "/ai/run/@cf/black-forest-labs/flux-1-schnell"
+        + account_id + "/ai/run/" + model
     )
-
-    payload = json.dumps({
-        "prompt": prompt
-    }).encode("utf-8")
 
     req = urllib.request.Request(
         url,
-        data=payload,
+        data=bytes(body),
         headers={
-            "Authorization": "Bearer " + api_token,
+            "Authorization": "Bearer " + token,
+            "Content-Type": "multipart/form-data; boundary=" + boundary
+        },
+        method="POST"
+    )
+
+    with urllib.request.urlopen(req, timeout=240) as response:
+        return response.read(), response.headers.get("Content-Type", "")
+
+
+def translate_prompt(prompt, account_id, token):
+    url = (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        + account_id
+        + "/ai/run/@cf/meta/llama-3.1-8b-instruct"
+    )
+
+    payload = {
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Translate the user's Persian image editing instruction "
+                    "faithfully into English. Do not change the subject, "
+                    "identity, objects, colors or requested action. "
+                    "Return only the translation."
+                )
+            },
+            {"role": "user", "content": prompt}
+        ],
+        "max_tokens": 400,
+        "temperature": 0.2
+    }
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": "Bearer " + token,
             "Content-Type": "application/json"
         },
         method="POST"
     )
 
+    with urllib.request.urlopen(req, timeout=90) as response:
+        data = json.loads(response.read().decode("utf-8"))
+
+    translated = data.get("result", {}).get("response", "")
+    if not translated.strip():
+        raise ValueError("ترجمه توضیحات انجام نشد.")
+
+    return translated.strip()
+
+
+@app.route("/")
+def home():
+    return render_template_string(HTML)
+
+
+@app.route("/generate", methods=["POST"])
+def generate():
+    prompt = request.form.get("prompt", "").strip()
+    style = request.form.get("style", "photorealistic")
+    photo = request.files.get("photo")
+
+    if not prompt:
+        return jsonify({"message": "توضیحات را بنویسید."}), 400
+
+    if not photo or not photo.filename:
+        return jsonify({"message": "لطفاً یک عکس انتخاب کنید."}), 400
+
+    image_data = photo.read()
+
+    if not image_data:
+        return jsonify({"message": "فایل عکس خالی است."}), 400
+
+    if len(image_data) > 8 * 1024 * 1024:
+        return jsonify({"message": "حجم عکس بیش از حد مجاز است."}), 400
+
+    account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+    token = os.environ.get("CLOUDFLARE_API_TOKEN")
+
+    if not account_id or not token:
+        return jsonify({
+            "message": "تنظیمات اتصال هوش مصنوعی کامل نیست."
+        }), 500
+
+    styles = {
+        "photorealistic": "photorealistic realistic photography",
+        "cartoon": "cartoon illustration",
+        "anime": "anime art style",
+        "3D render": "high quality 3D render",
+        "digital painting": "digital painting"
+    }
+
     try:
-        with urllib.request.urlopen(req, timeout=120) as response:
-            result = json.loads(response.read().decode("utf-8"))
+        english_prompt = translate_prompt(prompt, account_id, token)
 
-        image_data = result.get("result", {}).get("image")
+        final_prompt = (
+            "Edit the provided reference image according to this instruction: "
+            + english_prompt
+            + ". Preserve the original subject and identity unless the user "
+            "explicitly asks to change them. "
+            + styles.get(style, styles["photorealistic"])
+        )
 
-        if not image_data:
-            return jsonify({
-                "error": "سرویس تصویر خروجی قابل استفاده برنگرداند."
-            }), 502
+        model = "@cf/black-forest-labs/flux-2-klein-4b"
 
-        return jsonify({"image": image_data})
+        content, content_type = cloudflare_request(
+            model,
+            [
+                ("prompt", final_prompt),
+                ("input_image_0", (
+                    "input.jpg",
+                    image_data,
+                    "image/jpeg"
+                )),
+                ("width", "1024"),
+                ("height", "1024")
+            ],
+            account_id,
+            token
+        )
+
+        if content_type.startswith("image/"):
+            encoded = base64.b64encode(content).decode("utf-8")
+            return jsonify({"image": encoded})
+
+        result = json.loads(content.decode("utf-8"))
+        output = result.get("result", {}).get("image")
+
+        if output:
+            if output.startswith("data:"):
+                output = output.split(",", 1)[1]
+            return jsonify({"image": output})
+
+        app.logger.error("Unexpected Cloudflare response: %s", result)
+        return jsonify({
+            "message": "سرویس تصویر خروجی قابل استفاده نداد."
+        }), 502
 
     except urllib.error.HTTPError as error:
-        details = error.read().decode("utf-8", errors="replace")
+        detail = error.read().decode("utf-8", errors="replace")
+        app.logger.error("Cloudflare error: %s", detail)
         return jsonify({
-            "error": "خطای سرویس Cloudflare: " + details[:500]
+            "message": "سرویس هوش مصنوعی خطا داد. ممکن است مدل یا دسترسی حساب فعال نباشد."
         }), 502
 
-    except Exception as error:
+    except Exception:
+        app.logger.exception("Image editing failed")
         return jsonify({
-            "error": "ارتباط با سرویس برقرار نشد: " + str(error)
-        }), 502
+            "message": "هنگام ساخت تصویر خطایی رخ داد."
+        }), 500
 
-@app.errorhandler(413)
-def too_large(error):
-    return jsonify({"error": "حجم فایل بیش از حد مجاز است."}), 413
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
