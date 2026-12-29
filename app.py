@@ -81,7 +81,7 @@ footer{text-align:center;color:#8390ad;font-size:12px;padding:18px}
 <button id="videoBtn" class="secondary" type="button" onclick="generate('video')">🎥 ساخت کلیپ متحرک</button>
 </div>
 <div class="note">
-اگر عکسی انتخاب کنی، فعلاً فقط برای پیش‌نمایش و ارسال به سرور دریافت می‌شود؛ ویرایش واقعی عکس به مدل ویرایش جداگانه و احتمالاً هزینه‌دار نیاز دارد.
+مدل تصویرساز جدید توضیحات فارسی را مستقیماً دریافت می‌کند تا خطای ترجمه کمتر شود. انتخاب عکس فعلاً برای پیش‌نمایش است و هنوز در ساخت تصویر استفاده نمی‌شود.
 کلیپ فعلی حرکت سینمایی دوربین روی تصویر است، نه حرکت واقعی سوژه.
 </div>
 <div id="status" role="status" aria-live="polite"></div>
@@ -196,29 +196,50 @@ def get_cloudflare_settings():
     return account_id, api_token
 
 
-def cloudflare_request(model, payload, timeout=180):
+def cloudflare_multipart_request(model, fields, timeout=240):
+    """
+    Send multipart/form-data to Cloudflare Workers AI.
+    FLUX.2 [dev] requires multipart input, even for text-only prompts.
+    """
     import urllib.request
     import urllib.error
 
     account_id, api_token = get_cloudflare_settings()
+    boundary = "----AmirFilmBoundary" + uuid.uuid4().hex
+    chunks = []
+
+    for field_name, field_value in fields.items():
+        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+        chunks.append(
+            f'Content-Disposition: form-data; name="{field_name}"\r\n\r\n'.encode("utf-8")
+        )
+        if isinstance(field_value, bytes):
+            chunks.append(field_value)
+        else:
+            chunks.append(str(field_value).encode("utf-8"))
+        chunks.append(b"\r\n")
+
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(chunks)
+
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
-    body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=body,
         headers={
             "Authorization": f"Bearer {api_token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json, image/*",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
         },
         method="POST",
     )
+
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             return response.read(), response.headers.get("Content-Type", "")
     except urllib.error.HTTPError as exc:
         error_body = exc.read().decode("utf-8", "replace")
-        app.logger.error("Cloudflare HTTP %s: %s", exc.code, error_body[:2000])
+        app.logger.error("Cloudflare HTTP %s: %s", exc.code, error_body[:2500])
         try:
             parsed = json.loads(error_body)
             errors = parsed.get("errors") or []
@@ -228,61 +249,42 @@ def cloudflare_request(model, payload, timeout=180):
         except Exception:
             detail = ""
         if exc.code in (401, 403):
-            raise RuntimeError("دسترسی Cloudflare رد شد؛ API Token و مجوز Workers AI را بررسی کنید.")
+            raise RuntimeError(
+                "دسترسی Cloudflare رد شد؛ API Token و مجوز Workers AI را بررسی کنید."
+            )
         if exc.code == 429:
-            raise RuntimeError("محدودیت تعداد درخواست یا اعتبار Cloudflare تمام شده است. بعداً دوباره تلاش کنید.")
+            raise RuntimeError(
+                "محدودیت درخواست یا اعتبار Cloudflare تمام شده است. وضعیت مصرف و پرداخت را بررسی کنید."
+            )
+        if exc.code == 404:
+            raise RuntimeError(
+                "مدل FLUX.2 [dev] برای حساب شما در دسترس نیست یا شناسه مدل اشتباه است."
+            )
         raise RuntimeError(detail or f"سرویس Cloudflare خطای HTTP {exc.code} برگرداند.")
     except Exception as exc:
         if isinstance(exc, RuntimeError):
             raise
-        raise RuntimeError("ارتباط با Cloudflare برقرار نشد؛ اتصال اینترنت یا وضعیت سرویس را بررسی کنید.") from exc
+        raise RuntimeError(
+            "ارتباط با Cloudflare برقرار نشد؛ اتصال اینترنت یا وضعیت سرویس را بررسی کنید."
+        ) from exc
 
 
-def translate_prompt(prompt):
-    # Translate Persian to English because FLUX prompts are generally more reliable in English.
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "Translate the user's scene description into concise English for an image model. "
-                "Preserve all subjects, counts, colors, actions and setting. Do not add details. "
-                "Return only the translation."
-            ),
-        },
-        {"role": "user", "content": prompt},
-    ]
-    raw, content_type = cloudflare_request(
-        "@cf/meta/llama-3.1-8b-instruct",
-        {"messages": messages, "max_tokens": 350, "temperature": 0.1},
-        timeout=90,
-    )
-    if not content_type.startswith("application/json"):
-        raise RuntimeError("پاسخ سرویس ترجمه معتبر نیست.")
-    try:
-        result = json.loads(raw.decode("utf-8"))
-        translated = result.get("result", {}).get("response", "").strip()
-    except Exception as exc:
-        raise RuntimeError("خواندن پاسخ ترجمه ناموفق بود.") from exc
-    if not translated:
-        raise RuntimeError("ترجمه توضیحات انجام نشد.")
-    return translated[:1900]
-
-
-def extract_image_bytes(raw, content_type):
-    if content_type.startswith("image/"):
-        return raw, content_type.split(";")[0]
+def extract_flux2_image(raw):
     try:
         data = json.loads(raw.decode("utf-8"))
-        encoded = data.get("result", {}).get("image")
+        encoded = data.get("image") or data.get("result", {}).get("image")
         if not encoded:
             errors = data.get("errors") or []
-            detail = "; ".join(str(x.get("message", "")) for x in errors if x.get("message"))
-            raise RuntimeError(detail or "مدل تصویرساز خروجی تصویر نداد.")
+            detail = "; ".join(
+                str(item.get("message", "")) for item in errors if item.get("message")
+            )
+            raise RuntimeError(detail or "مدل FLUX.2 تصویر تولید نکرد.")
         if encoded.startswith("data:"):
             encoded = encoded.split(",", 1)[1]
-        return base64.b64decode(encoded, validate=True), "image/jpeg"
+        return base64.b64decode(encoded, validate=True), "image/png"
     except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError("فرمت پاسخ تصویرساز قابل تشخیص نیست.") from exc
+        raise RuntimeError("پاسخ مدل تصویرساز قابل خواندن نیست.") from exc
+
 
 
 def validate_uploaded_image(file_storage):
@@ -311,14 +313,47 @@ def validate_uploaded_image(file_storage):
 
 
 def make_image(prompt, style):
-    translated = translate_prompt(prompt)
-    final_prompt = translated + ", " + STYLE_MAP.get(style, STYLE_MAP["photorealistic"])
-    raw, content_type = cloudflare_request(
-        "@cf/black-forest-labs/flux-1-schnell",
-        {"prompt": final_prompt[:2048], "steps": 4},
-        timeout=180,
+    """
+    FLUX.2 [dev] supports common non-Latin languages.
+    Send the user's original Persian wording directly to avoid translation drift.
+    Guidance is raised moderately to improve prompt adherence without over-constraining.
+    """
+    model = os.environ.get(
+        "CLOUDFLARE_IMAGE_MODEL",
+        "@cf/black-forest-labs/flux-2-dev"
+    ).strip()
+
+    style_map = {
+        "photorealistic": "Photorealistic cinematic photography.",
+        "cartoon": "Colorful cartoon illustration.",
+        "anime": "Japanese anime illustration.",
+        "3D render": "High-quality 3D rendered image.",
+        "digital painting": "Detailed digital painting.",
+    }
+
+    # Keep the user's original request intact and explicitly prohibit unrequested additions.
+    final_prompt = (
+        "Create one image that follows the user's description as faithfully as possible. "
+        "Preserve the exact subject, number of subjects, colors, actions, objects, "
+        "relationships, and setting stated by the user. Do not replace, omit, or add "
+        "main subjects or events. If a detail is not specified, keep it simple and neutral. "
+        "Do not add text, logos, watermarks, borders, or captions. "
+        f"User's original description in Persian: {prompt}\n"
+        f"Visual style: {style_map.get(style, style_map['photorealistic'])}"
     )
-    return extract_image_bytes(raw, content_type)
+
+    raw, _content_type = cloudflare_multipart_request(
+        model,
+        {
+            "prompt": final_prompt,
+            "steps": 20,
+            "guidance": 4.5,
+            "width": 1024,
+            "height": 1024,
+        },
+        timeout=300,
+    )
+    return extract_flux2_image(raw)
 
 
 def render_motion_video(image_bytes, output_path, seconds=5, fps=24, width=720, height=1280):
