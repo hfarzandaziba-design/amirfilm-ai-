@@ -13,13 +13,15 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import imageio_ffmpeg
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # 8 MB upload limit
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
 
 VIDEO_DIR = Path("/tmp/amirfilm_videos")
 VIDEO_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_PROMPT_LENGTH = 1800
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 ALLOWED_MIME = {"image/jpeg", "image/png", "image/webp"}
+DEFAULT_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
 
 HTML = r"""
 <!doctype html>
@@ -59,15 +61,15 @@ footer{text-align:center;color:#8390ad;font-size:12px;padding:18px}
 <body>
 <div class="wrap">
 <header><div class="logo">🎬</div><h1>AmirFilm AI</h1>
-<div class="sub">استودیوی هوش مصنوعی تصویر و ویدئو<br>توضیحت را بنویس و نتیجه را بساز.</div></header>
+<div class="sub">استودیوی هوش مصنوعی تصویر و ویدئو<br>عکس و توضیحت را وارد کن و نتیجه را بساز.</div></header>
 <section class="panel">
-<label for="photo">انتخاب عکس (اختیاری)</label>
+<label for="photo">انتخاب عکس (برای ویرایش واقعی)</label>
 <input id="photo" type="file" accept="image/jpeg,image/png,image/webp">
 <div class="preview" id="preview"></div>
 <div class="small">حداکثر حجم عکس: ۸ مگابایت. فرمت‌های مجاز: JPG، PNG و WEBP.</div>
 
-<label for="prompt">توضیح صحنه یا تغییر موردنظر</label>
-<textarea id="prompt" maxlength="1800" placeholder="مثلاً: یک اسب سفید در جنگل سبز می‌دود و نور خورشید از میان درختان می‌تابد."></textarea>
+<label for="prompt">توضیح تغییر موردنظر</label>
+<textarea id="prompt" maxlength="1800" placeholder="مثلاً: همین شخص را در یک باغ سرسبز قرار بده و لباس او را آبی کن. چهره و هویت شخص حفظ شود."></textarea>
 <label for="style">سبک تصویر</label>
 <select id="style">
 <option value="photorealistic">واقع‌گرایانه و سینمایی</option>
@@ -81,8 +83,8 @@ footer{text-align:center;color:#8390ad;font-size:12px;padding:18px}
 <button id="videoBtn" class="secondary" type="button" onclick="generate('video')">🎥 ساخت کلیپ متحرک</button>
 </div>
 <div class="note">
-مدل تصویرساز جدید توضیحات فارسی را مستقیماً دریافت می‌کند تا خطای ترجمه کمتر شود. انتخاب عکس فعلاً برای پیش‌نمایش است و هنوز در ساخت تصویر استفاده نمی‌شود.
-کلیپ فعلی حرکت سینمایی دوربین روی تصویر است، نه حرکت واقعی سوژه.
+اگر عکس انتخاب کنی، همان عکس به مدل ویرایش تصویر فرستاده می‌شود. بدون عکس، تصویر از روی توضیحات ساخته می‌شود.
+کلیپ فعلی حرکت سینمایی دوربین روی تصویر است و حرکت واقعی بدن یا چهره را ایجاد نمی‌کند.
 </div>
 <div id="status" role="status" aria-live="polite"></div>
 <div class="result" id="result"></div>
@@ -108,10 +110,11 @@ photoInput.addEventListener('change', () => {
   }
   const img = document.createElement('img');
   img.alt = 'پیش‌نمایش عکس انتخاب‌شده';
-  img.src = URL.createObjectURL(file);
-  img.onload = () => URL.revokeObjectURL(img.src);
+  const objectUrl = URL.createObjectURL(file);
+  img.onload = () => URL.revokeObjectURL(objectUrl);
+  img.src = objectUrl;
   preview.appendChild(img);
-  document.getElementById('status').textContent = 'عکس انتخاب شد.';
+  document.getElementById('status').textContent = 'عکس انتخاب شد و برای ویرایش ارسال خواهد شد.';
 });
 
 async function generate(type) {
@@ -122,13 +125,12 @@ async function generate(type) {
   const result = document.getElementById('result');
   const buttons = [document.getElementById('imageBtn'), document.getElementById('videoBtn')];
 
-  if (!prompt) { status.textContent = 'لطفاً توضیح صحنه را بنویس.'; return; }
-  if (prompt.length > 1800) { status.textContent = 'توضیحات بیش از حد طولانی است.'; return; }
+  if (!prompt) { status.textContent = 'لطفاً توضیح تغییر یا صحنه را بنویس.'; return; }
   if (file && file.size > 8 * 1024 * 1024) { status.textContent = 'حجم عکس بیشتر از ۸ مگابایت است.'; return; }
 
   buttons.forEach(b => b.disabled = true);
   result.replaceChildren();
-  status.textContent = type === 'video' ? 'در حال ساخت تصویر و کلیپ…' : 'در حال ساخت تصویر…';
+  status.textContent = type === 'video' ? 'در حال ویرایش/ساخت تصویر و آماده‌سازی کلیپ…' : 'در حال ویرایش/ساخت تصویر…';
 
   try {
     const form = new FormData();
@@ -137,19 +139,18 @@ async function generate(type) {
     if (file) form.append('photo', file);
 
     const response = await fetch(type === 'video' ? '/generate-video' : '/generate', {
-      method: 'POST',
-      body: form
+      method: 'POST', body: form
     });
     let data;
     try { data = await response.json(); }
-    catch (_) { throw new Error('پاسخ سرور قابل خواندن نیست. گزارش Render را بررسی کنید.'); }
+    catch (_) { throw new Error('پاسخ سرور قابل خواندن نیست؛ گزارش Render را بررسی کنید.'); }
 
     if (!response.ok) throw new Error(data.message || `خطای سرور (${response.status})`);
 
     if (type === 'image') {
       const img = document.createElement('img');
-      img.alt = 'تصویر ساخته‌شده';
-      img.src = 'data:' + (data.mime_type || 'image/jpeg') + ';base64,' + data.image;
+      img.alt = 'تصویر ویرایش‌شده یا ساخته‌شده';
+      img.src = 'data:' + (data.mime_type || 'image/png') + ';base64,' + data.image;
       result.appendChild(img);
     } else {
       const video = document.createElement('video');
@@ -165,7 +166,9 @@ async function generate(type) {
       p.appendChild(a);
       result.appendChild(p);
     }
-    status.textContent = 'عملیات با موفقیت انجام شد.';
+    status.textContent = file
+      ? 'عملیات انجام شد؛ عکس انتخاب‌شده به‌عنوان تصویر مرجع ارسال شد.'
+      : 'تصویر با توضیحات شما ساخته شد.';
   } catch (e) {
     status.textContent = 'خطا: ' + (e.message || 'خطای نامشخص');
   } finally {
@@ -177,11 +180,11 @@ async function generate(type) {
 """
 
 STYLE_MAP = {
-    "photorealistic": "photorealistic, cinematic lighting, professional photography",
-    "cartoon": "colorful cartoon illustration",
-    "anime": "Japanese anime art style",
-    "3D render": "high quality 3D rendered image",
-    "digital painting": "detailed digital painting",
+    "photorealistic": "Photorealistic cinematic photography, natural realistic details.",
+    "cartoon": "Colorful cartoon illustration.",
+    "anime": "Japanese anime illustration.",
+    "3D render": "High-quality 3D rendered image.",
+    "digital painting": "Detailed digital painting.",
 }
 
 
@@ -196,11 +199,8 @@ def get_cloudflare_settings():
     return account_id, api_token
 
 
-def cloudflare_multipart_request(model, fields, timeout=240):
-    """
-    Send multipart/form-data to Cloudflare Workers AI.
-    FLUX.2 [dev] requires multipart input, even for text-only prompts.
-    """
+def cloudflare_multipart_request(model, fields, timeout=300):
+    """ارسال multipart/form-data به Cloudflare Workers AI."""
     import urllib.request
     import urllib.error
 
@@ -221,11 +221,9 @@ def cloudflare_multipart_request(model, fields, timeout=240):
 
     chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
     body = b"".join(chunks)
-
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
     req = urllib.request.Request(
-        url,
-        data=body,
+        url, data=body,
         headers={
             "Authorization": f"Bearer {api_token}",
             "Content-Type": f"multipart/form-data; boundary={boundary}",
@@ -236,7 +234,7 @@ def cloudflare_multipart_request(model, fields, timeout=240):
 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
-            return response.read(), response.headers.get("Content-Type", "")
+            return response.read()
     except urllib.error.HTTPError as exc:
         error_body = exc.read().decode("utf-8", "replace")
         app.logger.error("Cloudflare HTTP %s: %s", exc.code, error_body[:2500])
@@ -249,42 +247,41 @@ def cloudflare_multipart_request(model, fields, timeout=240):
         except Exception:
             detail = ""
         if exc.code in (401, 403):
-            raise RuntimeError(
-                "دسترسی Cloudflare رد شد؛ API Token و مجوز Workers AI را بررسی کنید."
-            )
+            raise RuntimeError("دسترسی Cloudflare رد شد؛ API Token و مجوز Workers AI را بررسی کنید.")
         if exc.code == 429:
-            raise RuntimeError(
-                "محدودیت درخواست یا اعتبار Cloudflare تمام شده است. وضعیت مصرف و پرداخت را بررسی کنید."
-            )
+            raise RuntimeError("محدودیت درخواست یا اعتبار Cloudflare تمام شده است؛ وضعیت مصرف را بررسی کنید.")
         if exc.code == 404:
-            raise RuntimeError(
-                "مدل FLUX.2 [dev] برای حساب شما در دسترس نیست یا شناسه مدل اشتباه است."
-            )
+            raise RuntimeError("مدل تصویرساز در حساب Cloudflare در دسترس نیست؛ شناسه مدل را بررسی کنید.")
         raise RuntimeError(detail or f"سرویس Cloudflare خطای HTTP {exc.code} برگرداند.")
     except Exception as exc:
         if isinstance(exc, RuntimeError):
             raise
-        raise RuntimeError(
-            "ارتباط با Cloudflare برقرار نشد؛ اتصال اینترنت یا وضعیت سرویس را بررسی کنید."
-        ) from exc
+        raise RuntimeError("ارتباط با Cloudflare برقرار نشد؛ اتصال و وضعیت سرویس را بررسی کنید.") from exc
 
 
-def extract_flux2_image(raw):
+def extract_model_image(raw):
+    """خواندن تصویر base64 از پاسخ Workers AI."""
     try:
         data = json.loads(raw.decode("utf-8"))
-        encoded = data.get("image") or data.get("result", {}).get("image")
-        if not encoded:
+        if data.get("success") is False:
             errors = data.get("errors") or []
-            detail = "; ".join(
-                str(item.get("message", "")) for item in errors if item.get("message")
-            )
-            raise RuntimeError(detail or "مدل FLUX.2 تصویر تولید نکرد.")
-        if encoded.startswith("data:"):
-            encoded = encoded.split(",", 1)[1]
-        return base64.b64decode(encoded, validate=True), "image/png"
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError("پاسخ مدل تصویرساز قابل خواندن نیست.") from exc
+            detail = "; ".join(str(x.get("message", "")) for x in errors if x.get("message"))
+            raise RuntimeError(detail or "Cloudflare نتوانست تصویر را تولید کند.")
 
+        result = data.get("result") if isinstance(data.get("result"), dict) else {}
+        encoded = data.get("image") or result.get("image")
+        if not encoded:
+            raise RuntimeError("مدل تصویرساز پاسخی بدون تصویر برگرداند.")
+        if isinstance(encoded, str) and encoded.startswith("data:"):
+            encoded = encoded.split(",", 1)[1]
+        image_bytes = base64.b64decode(encoded, validate=True)
+        with Image.open(io.BytesIO(image_bytes)) as im:
+            im.verify()
+        return image_bytes, "image/png"
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError("پاسخ مدل تصویرساز قابل خواندن نیست یا تصویر معتبر نیست.") from exc
 
 
 def validate_uploaded_image(file_storage):
@@ -292,77 +289,72 @@ def validate_uploaded_image(file_storage):
         return None
     if file_storage.mimetype not in ALLOWED_MIME:
         raise ValueError("فرمت عکس باید JPG، PNG یا WEBP باشد.")
-    raw = file_storage.read(8 * 1024 * 1024 + 1)
+    raw = file_storage.read(MAX_UPLOAD_BYTES + 1)
     if not raw:
         raise ValueError("فایل عکس خالی است.")
-    if len(raw) > 8 * 1024 * 1024:
+    if len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError("حجم عکس نباید بیشتر از ۸ مگابایت باشد.")
+
     try:
         with Image.open(io.BytesIO(raw)) as img:
             img.verify()
         with Image.open(io.BytesIO(raw)) as img:
+            img = ImageOps.exif_transpose(img).convert("RGB")
             if img.width > 6000 or img.height > 6000:
                 raise ValueError("ابعاد عکس بیش از حد بزرگ است.")
-            # Normalize uploaded content to a safe JPEG byte stream.
-            normalized = ImageOps.exif_transpose(img).convert("RGB")
+            # Cloudflare FLUX.2 Klein reference images must be smaller than 512x512.
+            img.thumbnail((511, 511), Image.Resampling.LANCZOS)
             out = io.BytesIO()
-            normalized.save(out, format="JPEG", quality=92, optimize=True)
+            img.save(out, format="JPEG", quality=90, optimize=True)
             return out.getvalue()
     except UnidentifiedImageError as exc:
         raise ValueError("فایل انتخاب‌شده یک تصویر معتبر نیست.") from exc
 
 
-def make_image(prompt, style):
+def make_image(prompt, style, source_image=None):
     """
-    FLUX.2 [dev] supports common non-Latin languages.
-    Send the user's original Persian wording directly to avoid translation drift.
-    Guidance is raised moderately to improve prompt adherence without over-constraining.
+    با عکس: ویرایش تصویر مرجع input_image_0.
+    بدون عکس: تولید تصویر از متن.
     """
-    model = os.environ.get(
-        "CLOUDFLARE_IMAGE_MODEL",
-        "@cf/black-forest-labs/flux-2-dev"
-    ).strip()
+    model = os.environ.get("CLOUDFLARE_IMAGE_MODEL", DEFAULT_MODEL).strip()
+    style_text = STYLE_MAP.get(style, STYLE_MAP["photorealistic"])
 
-    style_map = {
-        "photorealistic": "Photorealistic cinematic photography.",
-        "cartoon": "Colorful cartoon illustration.",
-        "anime": "Japanese anime illustration.",
-        "3D render": "High-quality 3D rendered image.",
-        "digital painting": "Detailed digital painting.",
+    if source_image:
+        final_prompt = (
+            "Edit the provided reference image (image 0) according to this instruction. "
+            "The uploaded image is the source image and must be used; do not create an unrelated image. "
+            "Preserve the identity, face, age appearance, recognizable features, pose and important "
+            "subject details unless the user's instruction explicitly asks to change them. "
+            "Make only the requested changes and keep all other details as close to the source as possible. "
+            "Do not add text, logos, watermarks, borders or captions. "
+            f"User edit instruction: {prompt}. Visual style: {style_text}"
+        )
+    else:
+        final_prompt = (
+            "Create one image that follows this description faithfully. "
+            "Do not add text, logos, watermarks, borders or captions. "
+            f"Description: {prompt}. Visual style: {style_text}"
+        )
+
+    fields = {
+        "prompt": final_prompt,
+        "width": 1024,
+        "height": 1024,
+        "guidance": 4.5,
     }
+    if source_image:
+        fields["input_image_0"] = source_image
 
-    # Keep the user's original request intact and explicitly prohibit unrequested additions.
-    final_prompt = (
-        "Create one image that follows the user's description as faithfully as possible. "
-        "Preserve the exact subject, number of subjects, colors, actions, objects, "
-        "relationships, and setting stated by the user. Do not replace, omit, or add "
-        "main subjects or events. If a detail is not specified, keep it simple and neutral. "
-        "Do not add text, logos, watermarks, borders, or captions. "
-        f"User's original description in Persian: {prompt}\n"
-        f"Visual style: {style_map.get(style, style_map['photorealistic'])}"
-    )
-
-    raw, _content_type = cloudflare_multipart_request(
-        model,
-        {
-            "prompt": final_prompt,
-            "steps": 20,
-            "guidance": 4.5,
-            "width": 1024,
-            "height": 1024,
-        },
-        timeout=300,
-    )
-    return extract_flux2_image(raw)
+    # Klein 4B uses a fixed 4-step inference process; do not send a steps parameter.
+    raw = cloudflare_multipart_request(model, fields, timeout=300)
+    return extract_model_image(raw)
 
 
 def render_motion_video(image_bytes, output_path, seconds=5, fps=24, width=720, height=1280):
     try:
         with Image.open(io.BytesIO(image_bytes)) as source_image:
             source = ImageOps.exif_transpose(source_image).convert("RGB")
-            base = ImageOps.fit(
-                source, (width, height), method=Image.Resampling.LANCZOS
-            )
+            base = ImageOps.fit(source, (width, height), method=Image.Resampling.LANCZOS)
     except Exception as exc:
         raise RuntimeError("تصویر برای ساخت ویدئو قابل پردازش نیست.") from exc
 
@@ -376,9 +368,10 @@ def render_motion_video(image_bytes, output_path, seconds=5, fps=24, width=720, 
         str(output_path),
     ]
 
-    # Use a temporary file for stderr to prevent pipe deadlocks during encoding.
     with tempfile.TemporaryFile() as err_file:
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err_file)
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err_file
+        )
         try:
             total = seconds * fps
             for i in range(total):
@@ -386,8 +379,7 @@ def render_motion_video(image_bytes, output_path, seconds=5, fps=24, width=720, 
                 zoom = 1.0 + 0.10 * t
                 crop_w = max(1, int(width / zoom))
                 crop_h = max(1, int(height / zoom))
-                max_x = max(0, width - crop_w)
-                left = int(max_x * t)
+                left = int(max(0, width - crop_w) * t)
                 top = max(0, (height - crop_h) // 2)
                 frame = base.crop((left, top, left + crop_w, top + crop_h))
                 frame = frame.resize((width, height), Image.Resampling.LANCZOS)
@@ -412,7 +404,7 @@ def read_request_data():
     prompt = (request.form.get("prompt") or "").strip()
     style = (request.form.get("style") or "photorealistic").strip()
     if not prompt:
-        raise ValueError("لطفاً توضیحات صحنه را بنویسید.")
+        raise ValueError("لطفاً توضیحات صحنه یا تغییر را بنویسید.")
     if len(prompt) > MAX_PROMPT_LENGTH:
         raise ValueError("توضیحات بیش از حد طولانی است.")
     if style not in STYLE_MAP:
@@ -440,21 +432,18 @@ def health():
 def generate_image():
     try:
         prompt, style, uploaded_image = read_request_data()
-        # The current free FLUX Schnell model is text-to-image. The uploaded
-        # image is validated and previewed, but not silently passed to a model
-        # that does not support image editing.
-        if uploaded_image:
-            app.logger.info("A valid source image was uploaded; text-to-image generation requested.")
-        image_bytes, mime_type = make_image(prompt, style)
+        image_bytes, mime_type = make_image(prompt, style, uploaded_image)
         return jsonify(
             image=base64.b64encode(image_bytes).decode("ascii"),
             mime_type=mime_type,
+            edited=bool(uploaded_image),
         )
     except ValueError as exc:
         return jsonify(message=str(exc)), 400
     except Exception as exc:
         app.logger.exception("Image generation failed")
-        return jsonify(message=str(exc) if isinstance(exc, RuntimeError) else "خطای غیرمنتظره هنگام ساخت تصویر."), 502
+        message = str(exc) if isinstance(exc, RuntimeError) else "خطای غیرمنتظره هنگام ساخت تصویر."
+        return jsonify(message=message), 502
 
 
 @app.route("/generate-video", methods=["POST"])
@@ -462,9 +451,8 @@ def generate_video():
     output_path = None
     try:
         prompt, style, uploaded_image = read_request_data()
-        if uploaded_image:
-            app.logger.info("A valid source image was uploaded; video is generated from a newly generated image.")
-        image_bytes, _mime_type = make_image(prompt, style)
+        # If a source photo is supplied, first edit that exact photo; otherwise generate from text.
+        image_bytes, _mime_type = make_image(prompt, style, uploaded_image)
         filename = f"{uuid.uuid4().hex}.mp4"
         output_path = VIDEO_DIR / filename
         render_motion_video(image_bytes, output_path)
@@ -478,12 +466,12 @@ def generate_video():
                 output_path.unlink()
             except OSError:
                 pass
-        return jsonify(message=str(exc) if isinstance(exc, RuntimeError) else "ساخت کلیپ ناموفق بود؛ گزارش Render را بررسی کنید."), 502
+        message = str(exc) if isinstance(exc, RuntimeError) else "ساخت کلیپ ناموفق بود؛ گزارش Render را بررسی کنید."
+        return jsonify(message=message), 502
 
 
 @app.route("/videos/<path:filename>", methods=["GET"])
 def videos(filename):
-    # send_from_directory safely prevents path traversal.
     return send_from_directory(VIDEO_DIR, filename, as_attachment=False, mimetype="video/mp4")
 
 
